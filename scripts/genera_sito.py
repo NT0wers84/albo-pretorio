@@ -68,6 +68,9 @@ def atto_to_js(a: dict, idx: int, testi_disponibili: set) -> dict:
         "oggetto": (a.get("oggetto") or "")[:200],
         "riassunto": a.get("riassunto") or "",
         "url": a.get("url_dettaglio") or "",
+        # Il link al portale funziona solo fino alla fine della pubblicazione
+        # (data_fine): dopo, il portale risponde con una pagina di errore.
+        "fine": (a.get("data_fine") or "")[:10],
         "id": id_atto,
         "testoArchiviato": id_atto in testi_disponibili,
     }
@@ -96,7 +99,8 @@ def genera_html(atti: list[dict]) -> str:
     # lettura resta l'unica copia consultabile dopo.
     testi_disponibili = {p.stem.removesuffix(".txt") for p in TESTI_DIR.glob("*.txt.gz")} if TESTI_DIR.exists() else set()
 
-    all_atti_js = json.dumps([atto_to_js(a, i, testi_disponibili) for i, a in enumerate(atti)], ensure_ascii=False)
+    # "<\/" invece di "</": un testo con "</script>" non deve chiudere lo script.
+    all_atti_js = json.dumps([atto_to_js(a, i, testi_disponibili) for i, a in enumerate(atti)], ensure_ascii=False).replace("</", "<\\/")
     atti_counts_js = json.dumps(atti_counts, ensure_ascii=False)
 
     # Il calendario è renderizzato interamente lato client (JS) per permettere
@@ -210,6 +214,7 @@ main{{max-width:920px;margin:0 auto;padding:38px 20px 80px}}
 .pill-neu{{background:var(--bg);color:var(--muted)}}
 .card-title{{font-size:13px;font-weight:500;line-height:1.55;color:var(--text);margin-bottom:8px;flex:1}}
 .card-rias{{font-size:12px;color:var(--muted);line-height:1.7;margin-bottom:10px}}
+.card-scaduto{{font-size:11px;color:var(--hint)}}
 .rias-toggle{{
   display:inline;background:none;border:none;padding:0;cursor:pointer;
   color:var(--acc);font-size:11px;font-weight:500;font-family:inherit;margin-bottom:8px;
@@ -297,7 +302,8 @@ main{{max-width:920px;margin:0 auto;padding:38px 20px 80px}}
   border-radius:100px;background:var(--acc-bg);color:var(--acc);margin-bottom:12px;
 }}
 #rias-ogg{{font-size:15px;font-weight:700;line-height:1.4;margin-bottom:14px}}
-#rias-txt{{font-size:13.5px;line-height:1.85;color:#444;margin-bottom:20px}}
+#rias-txt{{font-size:13.5px;line-height:1.85;color:#444;margin-bottom:20px;white-space:pre-line}}
+#rias-scad{{font-size:12px;color:var(--hint)}}
 #testo-arch{{display:none;margin-bottom:20px}}
 #testo-arch.available{{display:block}}
 #testo-arch-btn{{
@@ -436,6 +442,7 @@ footer a:hover{{text-decoration:underline}}
     <div id="rias-ft">
       <span id="rias-dt"></span>
       <a id="rias-lnk" href="#" target="_blank" rel="noopener">Leggi atto completo &#x2192;</a>
+      <span id="rias-scad" hidden></span>
     </div>
   </div>
 </div>
@@ -456,6 +463,22 @@ const PILL = {{
 
 let filtroTipo = '';
 let query = '';
+
+// I testi (oggetto dal portale, riassunto dal modello) finiscono in innerHTML:
+// vanno sempre passati da qui, altrimenti un "<" o un "&" rompe la scheda.
+function esc(s) {{
+  return String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+}}
+
+function oggiDk() {{
+  const d = new Date();
+  return `${{d.getFullYear()}}-${{String(d.getMonth()+1).padStart(2,'0')}}-${{String(d.getDate()).padStart(2,'0')}}`;
+}}
+
+// Pubblicazione sul portale terminata: il link originale non funziona più.
+function scaduto(a) {{
+  return !!a.fine && a.fine < oggiDk();
+}}
 
 function pillFor(tn) {{
   for (const [k,v] of Object.entries(PILL)) {{
@@ -488,20 +511,28 @@ function cardHTML(a, variant) {{
   const [cls, icon] = pillFor(a.tipoNorm);
   const rias = a.riassunto || '';
   const short = rias.length > 165 ? rias.slice(0, 165) + '…' : rias;
-  const hasMore = rias.length > 165;
-  const link = a.url
-    ? `<a href="${{a.url}}" target="_blank" rel="noopener" class="card-link">Leggi <i class="ti ti-arrow-right"></i></a>`
+  // La scheda completa si apre se c'è altro da leggere: il resto del
+  // riassunto oppure il testo archiviato (anche quando il riassunto manca).
+  const hasMore = rias.length > 165 || a.testoArchiviato;
+  const toggle = hasMore
+    ? `<button class="rias-toggle" data-idx="${{a.idx}}">${{rias ? 'leggi tutto' : 'testo dell’atto'}}</button>`
     : '';
+  let link = '';
+  if (a.url && !scaduto(a)) {{
+    link = `<a href="${{esc(a.url)}}" target="_blank" rel="noopener" class="card-link">Leggi <i class="ti ti-arrow-right"></i></a>`;
+  }} else if (a.url) {{
+    link = `<span class="card-scaduto" title="Pubblicazione terminata: l'atto non è più consultabile sul portale del Comune">non più sul portale</span>`;
+  }}
   const riasBlock = rias
-    ? `<p class="card-rias">${{short}}</p>${{hasMore ? `<button class="rias-toggle" data-idx="${{a.idx}}">leggi tutto</button>` : ''}}`
-    : '';
+    ? `<p class="card-rias">${{esc(short)}}</p>${{toggle}}`
+    : toggle;
   const cardCls = variant === 'panel' ? 'card panel-card' : 'card';
   return `<div class="${{cardCls}}">
-    <div class="pill ${{cls}}"><i class="ti ${{icon}}"></i>${{a.tipo}}</div>
-    <h4 class="card-title">${{a.oggetto}}</h4>
+    <div class="pill ${{cls}}"><i class="ti ${{icon}}"></i>${{esc(a.tipo)}}</div>
+    <h4 class="card-title">${{esc(a.oggetto)}}</h4>
     ${{riasBlock}}
     <div class="card-foot">
-      <span class="card-data">${{a.data}} · ${{a.numero}}</span>
+      <span class="card-data">${{esc(a.data)}} · ${{esc(a.numero)}}</span>
       ${{link}}
     </div>
   </div>`;
@@ -554,7 +585,16 @@ function openModal(idx) {{
   document.getElementById('rias-ogg').textContent = a.oggetto || '';
   document.getElementById('rias-txt').textContent = a.riassunto || '';
   document.getElementById('rias-dt').textContent = (a.data||'') + ' · ' + (a.numero||'');
-  document.getElementById('rias-lnk').href = a.url || '#';
+  const lnk = document.getElementById('rias-lnk');
+  const scad = document.getElementById('rias-scad');
+  const linkVivo = !!a.url && !scaduto(a);
+  lnk.hidden = !linkVivo;
+  lnk.href = linkVivo ? a.url : '#';
+  scad.hidden = linkVivo || !a.url;
+  if (!linkVivo && a.url) {{
+    const [y, m, d] = a.fine.split('-');
+    scad.textContent = `Pubblicazione sul portale terminata il ${{d}}/${{m}}/${{y}}`;
+  }}
 
   const box = document.getElementById('testo-arch');
   const body = document.getElementById('testo-arch-body');

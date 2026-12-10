@@ -60,6 +60,13 @@ MAX_ALLEGATI = 10
 # Soglia OCR: se una pagina PDF ha meno di 50 caratteri → attiva Tesseract
 SOGLIA_OCR = 50
 
+# PDF_VERSIONE: versione del codice di download usata per un atto.
+# < 2 = elaborato prima del fix Base64 (onclick atob) → bisogna ritentare
+#   2 = elaborato col fix Base64 → non ritentare il download
+# Va scritta anche sui nuovi atti, altrimenti il run successivo li considera
+# "da riprocessare" e riscarica tutti i loro PDF dal portale.
+PDF_VERSIONE_CORRENTE = 2
+
 # ── Filtri — categorie di atti da monitorare ──────────────────────────────────
 TIPI_INCLUSI = [
     "delibera",
@@ -900,7 +907,8 @@ REGOLE OBBLIGATORIE:
 2. Se è presente un fornitore o beneficiario del pagamento, citalo.
 3. Spiega brevemente di cosa si tratta e perché il Comune ha preso questa decisione.
 4. Se ci sono allegati tecnici aggiuntivi, concludi con una riga tipo "Gli allegati tecnici sono consultabili sul sito del Comune." — solo se davvero rilevante per il tipo di atto.
-5. Usa un tono neutro e informativo. Inizia direttamente con il riassunto, senza intestazioni o prefazioni."""
+5. Usa un tono neutro e informativo. Inizia direttamente con il riassunto, senza intestazioni o prefazioni.
+6. Scrivi in testo semplice: niente markdown, niente asterischi per il grassetto, niente titoli con #."""
 
     client = Groq(api_key=api_key)
     for tentativo in (1, 2):
@@ -913,7 +921,7 @@ REGOLE OBBLIGATORIE:
                 max_tokens=500,
                 messages=[{"role": "user", "content": prompt}]
             )
-            riassunto = risposta.choices[0].message.content.strip()
+            riassunto = pulisci_markdown(risposta.choices[0].message.content or "")
             finish_reason = risposta.choices[0].finish_reason
             if finish_reason == "length":
                 log.warning(f"  ⚠ Riassunto troncato per limite token (finish_reason=length)")
@@ -924,6 +932,22 @@ REGOLE OBBLIGATORIE:
             if tentativo == 1:
                 time.sleep(5)
     return ""
+
+
+def pulisci_markdown(testo: str) -> str:
+    """
+    Toglie la formattazione markdown che il modello a volte aggiunge
+    nonostante il prompt: sito, Telegram e feed mostrano testo semplice,
+    quindi "**importo**" comparirebbe con gli asterischi.
+    Grassetto e titoli spariscono; le righe di elenco diventano "• ".
+    """
+    t = testo or ""
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", t, flags=re.S)
+    t = re.sub(r"__(.+?)__", r"\1", t, flags=re.S)
+    t = t.replace("**", "")
+    t = re.sub(r"(?m)^[ \t]*#{1,6}[ \t]+", "", t)
+    t = re.sub(r"(?m)^([ \t]*)[-*][ \t]+", r"\1• ", t)
+    return t.strip()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1079,11 +1103,6 @@ def main():
                 a["testo_combinato"] = ""
                 a["allegati"] = []
             log.info(f"--forza-riassunti: rigenerazione forzata per {len(atti_salvati)} atti")
-        # PDF_VERSIONE: versione del codice di download usata per questo atto.
-        # < 2 = elaborato prima del fix Base64 (onclick atob) → bisogna ritentare
-        #   2 = elaborato col fix Base64 → non ritentare il download
-        PDF_VERSIONE_CORRENTE = 2
-
         da_riprocessare = [
             a for a in atti_salvati
             if not a.get("riassunto") or a.get("pdf_versione", 0) < PDF_VERSIONE_CORRENTE
@@ -1151,6 +1170,7 @@ def main():
         atto = elabora_atto(atto)
         atto["riassunto"] = genera_riassunto(atto)
         atto["data_elaborazione"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        atto["pdf_versione"] = PDF_VERSIONE_CORRENTE
 
         atti_elaborati.append(sanitizza_atto_per_archivio(atto))
         time.sleep(1)  # pausa tra gli atti per non sovraccaricare il server

@@ -31,7 +31,7 @@ Il workflow parte automaticamente ogni giorno alle 15:00 UTC (~17:00 ora italian
 
 ## Note
 
-- I PDF non vengono archiviati nel repository: ogni scheda linka l'atto originale sul portale comunale.
+- I PDF non vengono archiviati nel repository. Finché l'atto è in pubblicazione (di solito 15 giorni) la scheda linka l'originale sul portale comunale; dopo, quel link non funziona più e resta consultabile il testo archiviato in `docs/testi/`, quando è stato possibile estrarlo.
 - L'estrazione AI può contenere errori: fa fede sempre l'atto originale.
 - Feed RSS: `/feed.xml`
 - Il sito mostra per default gli atti degli ultimi 2 giorni; la ricerca interroga l'intero archivio.

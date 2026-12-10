@@ -8,6 +8,12 @@ on:
 permissions:
   contents: write
 
+# Un avvio manuale e quello programmato non devono girare insieme:
+# entrambi scriverebbero data/ e docs/ e il secondo push andrebbe in conflitto.
+concurrency:
+  group: aggiornamento-albo
+  cancel-in-progress: false
+
 jobs:
   scraper:
     runs-on: ubuntu-22.04

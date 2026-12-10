@@ -38,7 +38,13 @@ def tipo_display(atto: dict) -> str:
 
 def genera_item(atto: dict) -> str:
     titolo = f"{tipo_display(atto)} n. {atto.get('numero_raw','?')} — {atto.get('oggetto','')}"
-    link   = atto.get("url_dettaglio", SITO_URL)
+    # Il link al portale funziona solo fino alla fine della pubblicazione:
+    # dopo, il portale risponde con una pagina di errore e si rimanda al sito,
+    # che conserva riassunto e testo archiviato.
+    fine   = atto.get("data_fine") or ""
+    link   = atto.get("url_dettaglio") or SITO_URL
+    if fine and fine[:10] < date.today().isoformat():
+        link = SITO_URL
     descr  = atto.get("riassunto") or atto.get("oggetto", "")
     data   = rfc822(atto.get("data_inizio", ""))
     guid   = atto.get("id_atto") or atto.get("url_dettaglio") or titolo
