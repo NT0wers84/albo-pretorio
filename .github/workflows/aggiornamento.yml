@@ -47,19 +47,6 @@ jobs:
           echo "=== NUOVI ATTI TROVATI ==="
           python scripts/mostra_risultati.py
 
-      - name: Pubblica su Telegram
-        if: success()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
-        run: python scripts/publisher_telegram.py
-
-      - name: Pubblica newsletter email
-        if: success()
-        env:
-          BUTTONDOWN_API_KEY: ${{ secrets.BUTTONDOWN_API_KEY }}
-        run: python scripts/publisher_email.py
-
       - name: Genera sito GitHub Pages
         if: success()
         run: python scripts/genera_sito.py
@@ -69,6 +56,7 @@ jobs:
         run: python scripts/genera_rss.py
 
       - name: Salva risultati nel repository
+        id: salva
         if: success()
         run: |
           git config user.name "AlboPretorioBot"
@@ -79,3 +67,14 @@ jobs:
           git push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Le notifiche partono solo dopo che gli atti sono stati salvati su
+      # GitHub: se il push fallisce, gli atti restano "nuovi" e vengono
+      # annunciati al run successivo, senza invii doppi.
+      # Un invio fallito fa risultare rossa l'esecuzione.
+      - name: Pubblica su Telegram
+        if: ${{ !cancelled() && steps.salva.outcome == 'success' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        run: python scripts/publisher_telegram.py

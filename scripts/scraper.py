@@ -125,6 +125,33 @@ def _fetch(url: str) -> str:
     return resp.text
 
 
+class ScansioneIncompleta(RuntimeError):
+    """
+    La lettura dell'albo non è arrivata in fondo (portale irraggiungibile,
+    pagina senza tabella, risposta vuota). Va trattata come un errore e non
+    come "nessuna novità": lo script esce con codice diverso da zero, così
+    il workflow riprova e, se fallisce ancora, l'esecuzione risulta rossa.
+    """
+
+
+def carica_archivio() -> list[dict]:
+    """
+    Legge data/atti.json. Se il file non esiste restituisce una lista vuota
+    (primo avvio). Se esiste ma non è leggibile (es. marcatori di conflitto
+    git) solleva l'eccezione: trattarlo come vuoto farebbe ricomparire tutto
+    lo storico come "nuovo" e, al salvataggio, lo sovrascriverebbe.
+    """
+    if not ATTI_JSON.exists():
+        return []
+    try:
+        archivio = json.loads(ATTI_JSON.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise RuntimeError(f"{ATTI_JSON} non è un JSON valido ({e}): interrompo senza modificarlo") from e
+    if not isinstance(archivio, list):
+        raise RuntimeError(f"{ATTI_JSON} non contiene una lista di atti: interrompo senza modificarlo")
+    return archivio
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. SCRAPING LISTA ATTI
 # ─────────────────────────────────────────────────────────────────────────────
@@ -139,13 +166,7 @@ def scrape_lista_atti() -> list[dict]:
     sono sempre in cima, quindi di solito basta la prima pagina.
     """
     # Carica l'archivio esistente per lo stop anticipato
-    atti_noti: set[tuple] = set()
-    if ATTI_JSON.exists():
-        try:
-            archivio = json.loads(ATTI_JSON.read_text(encoding="utf-8"))
-            atti_noti = {(a.get("numero_raw", ""), a.get("oggetto", "")) for a in archivio}
-        except Exception:
-            pass
+    atti_noti = {(a.get("numero_raw", ""), a.get("oggetto", "")) for a in carica_archivio()}
 
     atti = []
     url_corrente = ALBO_URL
@@ -157,14 +178,19 @@ def scrape_lista_atti() -> list[dict]:
         try:
             html = _fetch(url_corrente)
         except requests.RequestException as e:
-            log.error(f"Errore HTTP sulla pagina {pagina}: {e}")
-            break
+            # Non fermarsi in silenzio con i risultati parziali: le pagine
+            # non lette potrebbero contenere atti nuovi.
+            raise ScansioneIncompleta(f"Errore HTTP sulla pagina {pagina}: {e}") from e
 
         soup = BeautifulSoup(html, "html.parser")
 
         # Cerca la tabella degli atti
         tabella = soup.find("table")
         if not tabella:
+            if pagina == 1:
+                # La prima pagina ha sempre la tabella: se manca, il portale
+                # è in manutenzione o ha cambiato struttura.
+                raise ScansioneIncompleta("Nessuna tabella trovata nella prima pagina dell'albo")
             log.warning(f"Nessuna tabella trovata a pagina {pagina}. Fine elenco.")
             break
 
@@ -380,17 +406,10 @@ def filtra_nuovi(atti: list[dict]) -> list[dict]:
     Usa (numero_raw, oggetto) come identificatore univoco (più robusto dell'URL
     che cambia ad ogni sessione per via del token p_auth).
     """
-    atti_noti: set[tuple] = set()
-    if ATTI_JSON.exists():
-        try:
-            with open(ATTI_JSON, "r", encoding="utf-8") as f:
-                archivio = json.load(f)
-            atti_noti = {
-                (a.get("numero_raw", ""), a.get("oggetto", ""))
-                for a in archivio
-            }
-        except (json.JSONDecodeError, KeyError):
-            pass
+    atti_noti = {
+        (a.get("numero_raw", ""), a.get("oggetto", ""))
+        for a in carica_archivio()
+    }
 
     nuovi = [
         a for a in atti
@@ -931,14 +950,9 @@ def salva_risultati(nuovi_atti: list[dict]):
     """
     DATA_DIR.mkdir(exist_ok=True)
 
-    # Archivio completo
-    archivio = []
-    if ATTI_JSON.exists():
-        try:
-            with open(ATTI_JSON, "r", encoding="utf-8") as f:
-                archivio = json.load(f)
-        except json.JSONDecodeError:
-            archivio = []
+    # Archivio completo (solleva se il file esiste ma è illeggibile:
+    # meglio fermarsi che riscriverlo con i soli atti di oggi)
+    archivio = carica_archivio()
 
     nuovi_puliti = [sanitizza_atto_per_archivio(a) for a in nuovi_atti]
     archivio = nuovi_puliti + archivio
@@ -1038,11 +1052,15 @@ def main():
     _init_sessione()
 
     # 1. Scraping lista completa
+    # Controlla subito che l'archivio sia leggibile, prima di qualsiasi
+    # richiesta al portale.
+    carica_archivio()
+
     tutti_atti = scrape_lista_atti()
     if not tutti_atti:
-        log.warning("Nessun atto trovato. Verifica l'URL o la struttura della pagina.")
-        salva_risultati([])
-        return
+        # L'albo ha sempre atti in pubblicazione: zero righe lette significa
+        # che la lettura non è andata a buon fine.
+        raise ScansioneIncompleta("Nessun atto letto dall'albo. Verifica l'URL o la struttura della pagina.")
 
     # 2. Rimuovi duplicati introdotti dal portale (stesso atto, due righe)
     tutti_atti = deduplica_lista(tutti_atti)
@@ -1051,9 +1069,9 @@ def main():
     atti_rilevanti = applica_filtri(tutti_atti)
 
     # 4a. Rigenera riassunti mancanti (o tutti se --forza-riassunti)
-    atti_json_path = Path("data/atti.json")
+    atti_json_path = ATTI_JSON
     if atti_json_path.exists():
-        atti_salvati = json.loads(atti_json_path.read_text(encoding="utf-8"))
+        atti_salvati = carica_archivio()
         if args.forza_riassunti:
             # Svuota testo e allegati così li riscarica dal portale
             for a in atti_salvati:
@@ -1146,4 +1164,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ScansioneIncompleta as e:
+        log.error(f"Scansione incompleta, nessun dato salvato: {e}")
+        raise SystemExit(1)

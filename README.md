@@ -14,7 +14,6 @@ Progetto gemello: https://nt0wers84.github.io/bilanciopertutti/
 - `scripts/scraper.py` — scraping giornaliero dell'albo (piattaforma JCityGov/Liferay),
   download PDF, OCR con Tesseract, riassunto AI via Groq
 - `scripts/publisher_telegram.py` — pubblica i nuovi atti sul canale Telegram
-- `scripts/publisher_email.py` — digest HTML via Buttondown (se `BUTTONDOWN_API_KEY` è impostata)
 - `scripts/genera_sito.py` — genera `docs/index.html` dall'archivio atti
 - `scripts/genera_rss.py` — genera `docs/feed.xml` (ultimi 30 giorni)
 - `scripts/mostra_risultati.py` — log di riepilogo nel workflow GitHub Actions
@@ -26,7 +25,6 @@ Progetto gemello: https://nt0wers84.github.io/bilanciopertutti/
 1. **Secrets** (Settings → Secrets and variables → Actions):
    - `GROQ_API_KEY` — da https://console.groq.com
    - `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHANNEL_ID` — opzionali
-   - `BUTTONDOWN_API_KEY` — opzionale, per newsletter email
 2. **GitHub Pages**: Settings → Pages → Source: branch `main`, cartella `/docs`
 
 Il workflow parte automaticamente ogni giorno alle 15:00 UTC (~17:00 ora italiana).
