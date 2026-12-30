@@ -7,6 +7,7 @@ Eseguito da GitHub Actions ogni giorno alle 15:00 UTC (cron 0 15 * * *)
 import os
 import re
 import gzip
+import zlib
 import json
 import time
 import logging
@@ -53,6 +54,16 @@ NUOVI_ATTI_JSON = DATA_DIR / "nuovi_atti.json"
 # duplicata da tenere allineata.
 TESTI_DIR = Path("docs/testi")
 SOGLIA_TESTO_ARCHIVIO = 300  # sotto questa soglia il testo non vale la pena archiviarlo
+
+# Groq accetta circa 8.000 token al minuto per gpt-oss-120b: istruzioni, testo e
+# risposta devono starci tutti in una sola richiesta, altrimenti viene rifiutata
+# (i 4 atti rimasti senza riassunto nel 2026 erano i 4 più pesanti dell'archivio).
+# Il testo degli atti più densi vale 2,5 caratteri per token: 14.000 caratteri
+# sono al massimo ~5.600 token. Se si alza un valore, abbassare l'altro.
+TESTO_MAX_CHARS = 14_000
+# Nella risposta il modello conta anche il proprio ragionamento, non solo le
+# 200 parole del riassunto: con 500 il margine era minimo.
+RISPOSTA_MAX_TOKEN = 1_500
 
 # Limite allegati per atto
 MAX_ALLEGATI = 10
@@ -563,6 +574,25 @@ def _salva_testo_archiviato(id_atto: str, testo: str) -> None:
         log.warning(f"  Testo archiviato non scrivibile ({percorso.name}): {e}")
 
 
+def _leggi_testo_archiviato(id_atto: str) -> str:
+    """
+    Rilegge il testo salvato da _salva_testo_archiviato. Serve a recuperare i
+    riassunti mancanti anche quando l'atto non è più sul portale.
+    Restituisce "" se il testo non c'è o non è leggibile.
+    """
+    if not id_atto:
+        return ""
+    percorso = TESTI_DIR / f"{id_atto}.txt.gz"
+    if not percorso.exists():
+        return ""
+    try:
+        with gzip.open(percorso, "rt", encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
+        log.warning(f"  Testo archiviato non leggibile ({percorso.name}): {e}")
+        return ""
+
+
 def _estrai_testo_inline_html(soup: BeautifulSoup) -> str:
     """
     Estrae il testo del corpo dell'atto quando è incorporato direttamente nell'HTML
@@ -859,9 +889,22 @@ def _ocr_pdf(percorso: Path) -> str:
 # 6. RIASSUNTO AI (Groq / Llama)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _accorcia_testo(testo: str) -> str:
+    """
+    Riduce il testo a TESTO_MAX_CHARS togliendo la parte centrale: l'inizio dice
+    di cosa si tratta, la fine contiene di solito la decisione e gli importi.
+    """
+    if len(testo) <= TESTO_MAX_CHARS:
+        return testo
+    segno = "\n\n[... parte centrale omessa ...]\n\n"
+    disponibili = TESTO_MAX_CHARS - len(segno)
+    fine = disponibili // 2
+    return testo[:disponibili - fine] + segno + testo[-fine:]
+
+
 def genera_riassunto(atto: dict) -> str:
     """
-    Genera un riassunto in linguaggio semplice dell'atto usando Groq (Llama 3.3 70B).
+    Genera un riassunto in linguaggio semplice dell'atto usando Groq.
     Completamente gratuito. Usa il testo dei PDF allegati + i metadati dell'atto.
     """
     api_key = os.environ.get("GROQ_API_KEY")
@@ -878,12 +921,9 @@ def genera_riassunto(atto: dict) -> str:
 
     # Groq ha dismesso llama-3.3-70b-versatile il 16/08/2026 (vedi
     # console.groq.com/docs/deprecations). Sostituto ufficiale: openai/gpt-oss-120b.
-    # Il testo italiano è circa 3-4 caratteri per token.
-    # Tronchiamo a 20.000 caratteri (~5.500 token) per stare larghi col prompt.
-    TESTO_MAX_CHARS = 20_000
-    testo_troncato = testo[:TESTO_MAX_CHARS] if len(testo) > TESTO_MAX_CHARS else testo
+    testo_troncato = _accorcia_testo(testo)
     if len(testo) > TESTO_MAX_CHARS:
-        log.info(f"  Testo troncato: {len(testo)} → {TESTO_MAX_CHARS} char per rispettare limite token")
+        log.info(f"  Testo accorciato: {len(testo)} → {len(testo_troncato)} char per rispettare limite token")
 
     nota_allegati = (
         f"\nNota: l'atto ha {n_allegati} allegati totali (computi metrici, planimetrie, ecc.). "
@@ -915,22 +955,21 @@ REGOLE OBBLIGATORIE:
         try:
             risposta = client.chat.completions.create(
                 model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
-                # 200 parole in italiano superano spesso i 300 token (parole più
-                # lunghe/formali che in inglese): con max_tokens=300 la risposta
-                # veniva troncata a metà frase. Margine ampio per evitarlo.
-                max_tokens=500,
+                max_tokens=RISPOSTA_MAX_TOKEN,
                 messages=[{"role": "user", "content": prompt}]
             )
             riassunto = pulisci_markdown(risposta.choices[0].message.content or "")
             finish_reason = risposta.choices[0].finish_reason
             if finish_reason == "length":
                 log.warning(f"  ⚠ Riassunto troncato per limite token (finish_reason=length)")
-            log.info(f"  ✓ Riassunto generato ({len(riassunto)} char)")
-            return riassunto
+            if riassunto.strip():
+                log.info(f"  ✓ Riassunto generato ({len(riassunto)} char)")
+                return riassunto
+            log.error(f"  Risposta vuota da Groq (tentativo {tentativo}/2, finish_reason={finish_reason})")
         except Exception as e:
             log.error(f"  Errore Groq API (tentativo {tentativo}/2): {e}")
-            if tentativo == 1:
-                time.sleep(5)
+        if tentativo == 1:
+            time.sleep(5)
     return ""
 
 
@@ -1129,10 +1168,18 @@ def main():
                         if testi:
                             a["testo_combinato"] = "\n\n---\n\n".join(testi)
                             log.info(f"  → Testo da PDF su disco: {len(a['testo_combinato'])} chars")
+                    # Poi il testo già archiviato: c'è anche per gli atti scaduti.
+                    # Se la versione PDF è obsoleta va invece riestratto dal portale.
+                    if not a.get("testo_combinato") and a.get("pdf_versione", 0) >= PDF_VERSIONE_CORRENTE:
+                        a["testo_combinato"] = _leggi_testo_archiviato(a.get("id_atto", ""))
+                        if a["testo_combinato"]:
+                            log.info(f"  → Testo dall'archivio: {len(a['testo_combinato'])} chars")
                     # Scarica i PDF dal portale (con il fix Base64)
                     if not a.get("testo_combinato") and a.get("url_dettaglio"):
                         log.info(f"  → Scarico PDF dal portale...")
                         a = elabora_atto(a)
+                        if not a.get("testo_combinato"):
+                            a["testo_combinato"] = _leggi_testo_archiviato(a.get("id_atto", ""))
                         if a.get("testo_combinato"):
                             log.info(f"  → Testo estratto: {len(a['testo_combinato'])} chars")
                         else:
